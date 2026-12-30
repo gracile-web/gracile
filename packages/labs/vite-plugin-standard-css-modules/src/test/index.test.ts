@@ -303,3 +303,72 @@ describe('vendor dependency with CSS import attributes', () => {
 		);
 	});
 });
+
+// -----------------------------------------------------------------------------
+// Self-contained virtual ids (gracile-web/gracile#16)
+// -----------------------------------------------------------------------------
+
+describe('virtual CSS module ids survive a cold plugin instance (#16)', () => {
+	const cssPath = path.resolve(FIXTURES, 'basic.css');
+
+	function freshPlugin() {
+		const plugin = standardCssModules({ outputMode: 'CSSResult' }) as {
+			resolveId: (id: string) => string | undefined;
+			load: (id: string, opts?: { ssr?: boolean }) => string | undefined;
+			transform: (code: string, id: string) => Promise<{ code: string } | null>;
+			configResolved: (config: { root: string; command: string }) => void;
+		};
+		plugin.configResolved({ root: FIXTURES, command: 'build' });
+		// The hooks use `this.resolve`; provide Vite's resolver shape.
+		const ctx = {
+			resolve: async (source: string) => ({
+				id: path.resolve(FIXTURES, source.replace(/^\.\//, '')),
+			}),
+		};
+		return { plugin, ctx };
+	}
+
+	it('round-trips mode and path through the id', async () => {
+		const { virtualCssId, parseVirtualCssId } =
+			(await import('../index.js')) as unknown as {
+				virtualCssId: (mode: 'sheet' | 'lit', p: string) => string;
+				parseVirtualCssId: (
+					id: string,
+				) => { cssAbsPath: string; useLit: boolean } | undefined;
+			};
+		const weird = '/tmp/a b/ünï/style.module.scss';
+		assert.deepEqual(parseVirtualCssId(virtualCssId('lit', weird)), {
+			cssAbsPath: weird,
+			useLit: true,
+		});
+		assert.deepEqual(parseVirtualCssId(virtualCssId('sheet', weird)), {
+			cssAbsPath: weird,
+			useLit: false,
+		});
+		assert.ok(!virtualCssId('lit', weird).includes('/'));
+		assert.equal(parseVirtualCssId('0123456789abcdef'), undefined);
+	});
+
+	it('loads a virtual module in a new plugin instance where transform never ran', async () => {
+		const importer = path.resolve(FIXTURES, 'src/cached-importer.ts');
+		const first = freshPlugin();
+		const transformed = await first.plugin.transform.call(
+			first.ctx,
+			"import styles from './basic.css' with { type: 'css' };\nexport default styles;\n",
+			importer,
+		);
+		assert.ok(transformed, 'importer should be transformed');
+		const match = /from "(virtual:csm\/[^"]+)"/.exec(transformed!.code);
+		assert.ok(match, 'transform should point at a virtual:csm module');
+		const resolved = first.plugin.resolveId(match![1]!);
+		assert.ok(resolved);
+
+		// A second instance stands for a later Vitest run that serves the
+		// importer from its file system cache: transform is not called.
+		const second = freshPlugin();
+		const loaded = second.plugin.load(resolved!);
+		assert.equal(typeof loaded, 'string');
+		assert.ok(loaded!.includes('basic.css?inline'), loaded);
+		assert.ok(loaded!.includes('unsafeCSS'), loaded);
+	});
+});

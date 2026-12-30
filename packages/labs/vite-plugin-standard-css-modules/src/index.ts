@@ -146,6 +146,34 @@ export interface VirtualCssEntry {
 	useLit: boolean;
 }
 
+/**
+ * Self-contained virtual module key: `<mode>.<base64url(absoluteCssPath)>`.
+ *
+ * Unlike a hash, `load` can recover the mode and the CSS path from the id
+ * itself, so a virtual module still loads when `transform` did not run in
+ * this process (for example when Vitest serves the importer from its file
+ * system module cache). The key contains no `/`, so it is not path-like.
+ */
+export function virtualCssId(
+	mode: 'sheet' | 'lit',
+	cssAbsPath: string,
+): string {
+	return `${mode}.${Buffer.from(cssAbsPath, 'utf8').toString('base64url')}`;
+}
+
+/** Decode a key produced by `virtualCssId`, or `undefined` if it is not one. */
+export function parseVirtualCssId(id: string): VirtualCssEntry | undefined {
+	const dot = id.indexOf('.');
+	if (dot === -1) return undefined;
+	const mode = id.slice(0, dot);
+	if (mode !== 'sheet' && mode !== 'lit') return undefined;
+	const encoded = id.slice(dot + 1);
+	if (!/^[\w-]+$/.test(encoded)) return undefined;
+	const cssAbsPath = Buffer.from(encoded, 'base64url').toString('utf8');
+	if (!cssAbsPath) return undefined;
+	return { cssAbsPath, useLit: mode === 'lit' };
+}
+
 /** Deterministic short hash for a mode + absolute CSS path pair. */
 export function virtualCssKey(mode: string, cssAbsPath: string): string {
 	return createHash('sha256')
@@ -341,7 +369,9 @@ export function standardCssModules(options?: Options): any {
 
 			if (id.startsWith(RESOLVED_VIRTUAL_CSS_PREFIX)) {
 				const hash = id.slice(RESOLVED_VIRTUAL_CSS_PREFIX.length);
-				const entry = cssRegistry.get(hash);
+				// Prefer the registry (it also covers ids from older builds), and
+				// fall back to decoding the self-contained id.
+				const entry = cssRegistry.get(hash) ?? parseVirtualCssId(hash);
 				if (!entry) return;
 
 				const { cssAbsPath, useLit } = entry;
@@ -404,7 +434,7 @@ export function standardCssModules(options?: Options): any {
 				// instance — one CSSStyleSheet or one CSSResult, like native
 				// CSS module scripts.
 				const mode = useLit ? 'lit' : 'sheet';
-				const hash = virtualCssKey(mode, resolvedCssPath);
+				const hash = virtualCssId(mode, resolvedCssPath);
 				cssRegistry.set(hash, { cssAbsPath: resolvedCssPath, useLit });
 				const virtualId = `${VIRTUAL_CSS_PREFIX}${hash}`;
 
